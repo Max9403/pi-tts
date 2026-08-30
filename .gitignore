@@ -1,0 +1,16 @@
+# Dependencies
+node_modules/
+
+# Logs
+*.log
+npm-debug.log*
+
+# Temp/test artifacts
+tmp/
+*.tmp
+dist/
+
+# Editor
+.vscode/
+.idea/
+.DS_Store

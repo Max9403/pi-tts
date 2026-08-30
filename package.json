@@ -1,0 +1,14 @@
+{
+  "name": "pi-tts",
+  "version": "0.1.0",
+  "description": "Text-to-speech for pi: speak assistant replies or any text via local or cloud TTS providers",
+  "private": true,
+  "type": "module",
+  "keywords": ["pi-package", "tts", "text-to-speech", "audio", "pi-extension"],
+  "pi": {
+    "extensions": ["./index.ts"]
+  },
+  "scripts": {
+    "test-self": "echo 'run: pi -e /home/dark_eye/.pi/agent/extensions/pi-tts -p \"/tts selftest\"' | head -1"
+  }
+}
