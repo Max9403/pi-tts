@@ -21,19 +21,17 @@ Audio players (first found is used): `mpv`, `ffplay`, `play`, `aplay`,
 
 ## Install
 
-**Option A** — clone into pi's global extensions dir (auto-detected):
-
+**Option A** — install via pi (recommended):
 ```sh
-git clone <repo-url> ~/.pi/agent/extensions/pi-tts
+pi install git:github.com/Max9403/pi-tts
+pi install https://github.com/Max9403/pi-tts  # same thing
 ```
 
-**Option B** — clone anywhere and register the path in
+**Option B** — use a local directory anywhere and register the path in
 `~/.pi/agent/settings.json`:
-
 ```json
 { "extensions": ["/path/to/pi-tts"] }
 ```
-
 Then restart pi or run `/reload`.
 
 ## Usage
