@@ -30,7 +30,7 @@ pi install https://github.com/Max9403/pi-tts  # same thing
 **Option B** — use a local directory anywhere and register the path in
 `~/.pi/agent/settings.json`:
 ```json
-{ "extensions": ["/path/to/pi-tts"] }
+{ "packages": ["/path/to/pi-tts"] }
 ```
 Then restart pi or run `/reload`.
 
