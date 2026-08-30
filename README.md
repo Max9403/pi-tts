@@ -1,87 +1,163 @@
 # pi-tts
 
-Text-to-speech for [pi](https://pi.dev). Speak assistant replies automatically or on demand, using multiple providers — local (piper, espeak-ng) or cloud (OpenAI-compatible).
+Text-to-speech for [pi](https://pi.dev). Assistant messages are spoken as they
+finish, in order, using local or cloud TTS providers. Code blocks are never read
+raw — you hear a short signpost ("Code block in TypeScript") and, when files
+were edited, a one-line summary instead.
+
+## Requirements
+
+Pick **one** TTS provider and make sure an **audio player** is installed:
+
+| TTS provider | Install | Notes |
+| --- | --- | --- |
+| `piper` | `sudo apt install piper-tts piper-voices-en-us` | Best local quality, offline |
+| `espeak-ng` | `sudo apt install espeak-ng` | Fast, offline, robotic |
+| `openai` | `export OPENAI_API_KEY=...` | Cloud (any OpenAI-compatible API) |
+| `custom` | your own shell command | Full control, see config |
+
+Audio players (first found is used): `mpv`, `ffplay`, `play`, `aplay`,
+`paplay`, `afplay`, `pw-play`. Or supply your own via `playerCommand`.
 
 ## Install
 
-Already placed in the global extensions dir — no install step needed. To use it from another location, copy the directory and add it to your settings:
+**Option A** — clone into pi's global extensions dir (auto-detected):
+
+```sh
+git clone <repo-url> ~/.pi/agent/extensions/pi-tts
+```
+
+**Option B** — clone anywhere and register the path in
+`~/.pi/agent/settings.json`:
 
 ```json
 { "extensions": ["/path/to/pi-tts"] }
 ```
 
+Then restart pi or run `/reload`.
+
 ## Usage
 
 | Command | Description |
-| --------- | ------------- |
-| `/tts` | Show status (provider, voice, available players) |
-| `/tts on` | Auto-speak assistant replies |
+| --- | --- |
+| `/tts` | Show status (provider, voice, players) |
+| `/tts on` | Auto-speak assistant messages |
 | `/tts off` | Disable auto-speak |
 | `/tts say <text>` | Speak arbitrary text |
-| `/tts last` | Re-speak the last assistant reply |
-| `/tts stop` | Stop current playback |
+| `/tts last` | Re-speak the last assistant message |
+| `/tts stop` | Stop playback and cancel queued speech |
 | `/tts provider <id>` | Set provider: `auto`, `piper`, `openai`, `espeak-ng`, `custom` |
-| `/tts voice <name>` | Set voice (e.g. `amy`, `en_US-amy-medium`, `alloy`, `en-us+f3`) |
+| `/tts voice <name>` | Set voice (e.g. `en_US-amy-medium`, `alloy`, `en-us+f3`) |
 
-## Providers
-
-| Provider | Install | Voice |
-| ---------- | --------- | ------- |
-| `piper` (local, best quality) | `sudo apt install piper-tts piper-voices-en-us` | `amy`, `lessac`, `bryce`, ... or full model name |
-| `espeak-ng` (local, fast, robotic) | `sudo apt install espeak-ng` | `en-us+f3`, `en-gb-dan`, ... |
-| `openai` (cloud) | `export OPENAI_API_KEY=...` | `alloy`, `nova`, `shimmer`, ... |
-| `custom` (your own command) | see config | — |
-
-Provider auto-detection order (when `provider: "auto"`): **piper > openai > espeak-ng > custom**.
+Provider auto-detection order (when `provider: "auto"`):
+**piper > openai > espeak-ng > custom**.
 
 ## Configuration
 
-Add a `tts` key to `~/.pi/agent/settings.json` (global) or `.pi/settings.json` (project):
+Add a `tts` key to `~/.pi/agent/settings.json` (global) or
+`.pi/settings.json` (project). All keys optional; project settings override
+global. Values may use `${ENV_VAR}` interpolation.
 
 ```json
 {
   "tts": {
-    "auto": { "speak": false },
-    "auto": { "speak": false, "slowToolMs": 5000 },
-    "text": { "stripMarkdown": true, "removeCode": true, "maxChars": 0 },
+    "auto": {
+      "speak": true,
+      "slowToolMs": 5000
+    },
+    "text": {
+      "stripMarkdown": true,
+      "removeCode": true,
+      "maxChars": 0
+    },
     "provider": "auto",
-    "voice": "",
-    "piper": { "modelPath": "", "dataDir": "" },
-    "espeakNg": { "command": "espeak-ng", "speed": 170, "pitch": 55, "volume": 100 },
-    "openai": { "apiKey": "${OPENAI_API_KEY}", "model": "tts-1", "responseFormat": "mp3", "speed": 1.0 },
-    "custom": { "command": "my-tts --out {outputFile} --text {text}", "format": "wav" },
+    "voice": "en_US-amy-medium",
+    "piper": {
+      "modelPath": "",
+      "dataDir": "",
+      "noiseW": 0.5,
+      "noiseScale": 0.5,
+      "lengthScale": 0.9
+    },
+    "espeakNg": {
+      "command": "espeak-ng",
+      "voice": "en-us+f3",
+      "speed": 170,
+      "pitch": 55
+    },
+    "openai": {
+      "baseUrl": "https://api.openai.com/v1",
+      "apiKey": "${OPENAI_API_KEY}",
+      "model": "tts-1",
+      "voice": "alloy",
+      "responseFormat": "mp3",
+      "speed": 1.0
+    },
+    "custom": {
+      "command": "my-tts --out {outputFile} --text {text}",
+      "format": "wav"
+    },
     "playerCommand": ""
   }
 }
 ```
 
-- **`auto.speak`** — auto-speak after each assistant reply (also set via `/tts on`).
-- **`auto.slowToolMs`** — if a tool keeps running this long, speak a "Still working: …" cue (default 5000; set `0` to disable).
-- **`text.maxChars`** / **`auto.maxChars`** — optional cap on spoken length (default `0` = unlimited). Set a positive number to truncate.
-- **`text.stripMarkdown`** / **`text.removeCode`** — clean markdown/code from spoken text.
-- **`provider`** — `"auto"` or a specific provider id.
-- **`voice`** — default voice (per-provider format).
-- **`piper.modelPath`** — explicit `.onnx` path (auto-discovered from `/usr/share/piper-voices/` if empty).
-- **`playerCommand`** — custom player template with `{outputFile}` placeholder (e.g. `"mpv --really-quiet --no-video {outputFile}"`).
+### Key options
 
-## How it works
+- **`auto.speak`** — auto-speak each assistant message (also `/tts on|off`).
+- **`auto.slowToolMs`** — if a tool runs longer than this, speak a
+  "Still working: …" cue (10s cooldown between cues). `0` disables.
+- **`auto.maxChars`** / **`text.maxChars`** — cap on spoken text length
+  (default `0` = unlimited).
+- **`text.stripMarkdown`** — clean markdown for speech (default `true`).
+- **`text.removeCode`** — replace code blocks with signposts instead of
+  reading them (default `true`). Inline code is always read as plain text.
+- **`provider`** — `"auto"` or a provider id.
+- **`voice`** — default voice (format depends on provider).
+- **`playerCommand`** — custom player template; `{outputFile}` is replaced
+  (e.g. `"mpv --really-quiet --no-video {outputFile}"`). Takes precedence over
+  auto-detected players.
 
-1. With auto-speak on, each assistant message is spoken as it finishes (`message_end`), in order. Messages with no text (pure reasoning or tool calls) are skipped. Fenced code blocks are never read raw — they become a short signpost like "Code block in TypeScript" (language-aware), so you still hear *that* there was code. Inline code is read as plain text. When a message is mostly code, a short "I made changes to X, Y" summary is appended instead.
-2. Speech runs through a sequential queue: the next message waits for the previous playback to end, so nothing is cut off. `/tts stop` cancels queued speech and kills current playback.
-3. Optionally, if a single tool runs longer than `auto.slowToolMs`, a short "Still working: …" cue is spoken (10s cooldown between cues).
-4. Synthesis uses the selected provider. Playback uses the first available player: `mpv` → `ffplay` → `play` → `aplay` → `paplay` → `afplay` → `pw-play` (or your `playerCommand`). Temp files are cleaned up after playback.
+### Piper tuning
+
+- **`lengthScale`** — speech speed. `1.0` is default; lower is faster
+  (e.g. `0.9` ≈ 10% quicker, `0.8` ≈ 20%). Pitch is unchanged.
+- **`noiseW`** / **`noiseScale`** — generator noise. Lower values produce
+  smoother, cleaner speech (e.g. `0.5` reduces the slight lisp some voices
+  have at defaults).
+- **`modelPath`** — explicit `.onnx` file. If empty, voices are auto-discovered
+  from `/usr/share/piper-voices/` (or `-configdir` via `dataDir`).
+  Short names like `amy` resolve to `en_US-amy-medium` when unambiguous.
+
+## Behavior
+
+1. **Per-message speech** — each assistant message is spoken when it finishes
+   (in order). Messages with no text (pure tool calls or reasoning) are skipped.
+2. **Code handling** — fenced code blocks become signposts
+   ("Code block in Python"), never raw code. Inline code is read as-is.
+   Messages that contain file edits also get a summary:
+   "I made changes to a.ts, b.ts."
+3. **Sequential queue** — the next message waits for the previous playback to
+   end, so nothing is cut off. `/tts stop` cancels the queue and kills
+   playback.
+4. **Slow-tool cue** — with `auto.slowToolMs` set, a long-running tool speaks
+   "Still working: Running command: npm test" so silence means *working*, not
+   *hung*.
+5. **Playback** — non-blocking via the first available player (or
+   `playerCommand`). Temp audio files are cleaned up automatically.
 
 ## Adding a provider
 
-Add a new class in `providers.ts` implementing `TtsProvider`, then register it in `createProviders()`:
+Implement `TtsProvider` in `providers.ts` and register it in
+`createProviders()`:
 
-```typescript
+```ts
 export class MyProvider implements TtsProvider {
   readonly id = "my";
   readonly name = "My Provider";
   async available(): Promise<boolean> { return true; }
-  async synthesize(text: string, opts: {voice?: string}): Promise<SynthesisResult> {
-    // ... write audio to file, return { filePath, mimeType, ext, label }
+  async synthesize(text: string, opts: { voice?: string }): Promise<SynthesisResult> {
+    // write audio to a file, then return { filePath, mimeType, ext, label }
   }
 }
 ```
