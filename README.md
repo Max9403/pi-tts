@@ -145,18 +145,28 @@ All keys optional; project settings override global. Values may use
 5. **Playback** — non-blocking via the first available player (or
    `playerCommand`). Temp audio files are cleaned up automatically.
 
+## Layout
+
+```text
+index.ts          extension entry (events, /tts command, speech queue)
+src/config.ts     settings.json "tts" key: merge, env, interpolation, writes
+src/text.ts       markdown -> speakable text
+src/providers.ts  piper / openai / espeak-ng / custom synthesis
+src/player.ts     audio player detection and playback
+```
+
 ## Adding a provider
 
-Implement `TtsProvider` in `providers.ts` and register it in
+Implement `TtsProvider` in `src/providers.ts` and register it in
 `createProviders()`:
 
 ```ts
 export class MyProvider implements TtsProvider {
   readonly id = "my";
   readonly name = "My Provider";
-  async available(): Promise<boolean> { return true; }
-  async synthesize(text: string, opts: { voice?: string }): Promise<SynthesisResult> {
-    // write audio to a file, then return { filePath, mimeType, ext, label }
+  available(): boolean { return true; }
+  async synthesize(text: string, opts: { voice?: string; signal?: AbortSignal }): Promise<SynthesisResult> {
+    // write audio to a file, then return { filePath, ext, label }
   }
 }
 ```
