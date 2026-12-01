@@ -53,8 +53,9 @@ Provider auto-detection order (when `provider: "auto"`):
 ## Configuration
 
 Add a `tts` key to `~/.pi/agent/settings.json` (global) or
-`.pi/settings.json` (project). All keys optional; project settings override
-global. Values may use `${ENV_VAR}` interpolation.
+`.pi/settings.json` (project; loaded only after pi grants project trust).
+All keys optional; project settings override global. Values may use
+`${ENV_VAR}` interpolation.
 
 ```json
 {
@@ -124,7 +125,7 @@ global. Values may use `${ENV_VAR}` interpolation.
   smoother, cleaner speech (e.g. `0.5` reduces the slight lisp some voices
   have at defaults).
 - **`modelPath`** — explicit `.onnx` file. If empty, voices are auto-discovered
-  from `/usr/share/piper-voices/` (or `-configdir` via `dataDir`).
+  from `/usr/share/piper-voices/` (or a custom espeak-ng data dir via `dataDir`).
   Short names like `amy` resolve to `en_US-amy-medium` when unambiguous.
 
 ## Behavior
@@ -136,8 +137,8 @@ global. Values may use `${ENV_VAR}` interpolation.
    Messages that contain file edits also get a summary:
    "I made changes to a.ts, b.ts."
 3. **Sequential queue** — the next message waits for the previous playback to
-   end, so nothing is cut off. `/tts stop` cancels the queue and kills
-   playback.
+   end, so nothing is cut off. `/tts stop` cancels the queue, aborts an
+   in-flight synthesis request, and kills playback.
 4. **Slow-tool cue** — with `auto.slowToolMs` set, a long-running tool speaks
    "Still working: Running command: npm test" so silence means *working*, not
    *hung*.

@@ -8,7 +8,7 @@
   "pi": {
     "extensions": ["./index.ts"]
   },
-  "scripts": {
-    "test-self": "echo 'run: pi -e /home/dark_eye/.pi/agent/extensions/pi-tts -p \"/tts selftest\"' | head -1"
+  "peerDependencies": {
+    "@earendil-works/pi-coding-agent": "*"
   }
 }

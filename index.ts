@@ -9,7 +9,7 @@
 //   /tts on|off            — toggle auto-speak of assistant replies
 //   /tts say <text>        — speak arbitrary text
 //   /tts last              — (re)speak the last assistant reply
-//   /tts stop              — stop current playback
+//   /tts stop              — stop current playback and cancel queued speech
 //   /tts provider <id>     — set provider: auto|piper|openai|espeak-ng|custom
 //   /tts voice <name>      — set voice (e.g. en_US-lessac-medium, alloy, en-us+f3)
 //
@@ -52,8 +52,13 @@ const LANG_LABELS: Record<string, string> = {
   c: "C", h: "C", cpp: "C++", hpp: "C++", cs: "C#",
   php: "PHP", pl: "Perl", lua: "Lua", elixir: "Elixir", ex: "Elixir",
 };
+
 function codeBlockLabel(block: string): string {
-  const lang = block.match(/^```([^\n`]*)/)?.[1]?.trim()?.split(/\s+/)[0]?.toLowerCase() ?? "";
+  const lang = block
+    .match(/^```([^\n`]*)/)?.[1]
+    ?.trim()
+    ?.split(/\s+/)[0]
+    ?.toLowerCase();
   if (!lang) return "Code block";
   const known = LANG_LABELS[lang];
   if (known) return `Code block in ${known}`;
@@ -61,6 +66,7 @@ function codeBlockLabel(block: string): string {
   if (/^[a-z][a-z0-9+#.-]{1,20}$/.test(lang)) return `Code block in ${lang}`;
   return "Code block";
 }
+
 export function cleanTextForSpeech(
   text: string,
   opts: { stripMarkdown?: boolean; removeCode?: boolean; maxChars?: number },
@@ -69,17 +75,23 @@ export function cleanTextForSpeech(
   if (opts.stripMarkdown !== false) {
     out = out
       .replace(/```[\s\S]*?```/g, (m) =>
-        // Keep the code itself only if removeCode is explicitly off; otherwise
-        // replace the block with a short spoken signpost.
-        opts.removeCode === false ? m.replace(/```/g, " ") : " " + codeBlockLabel(m) + " ",
+        // Keep the code itself only if removeCode is explicitly off;
+        // otherwise replace the block with a short spoken signpost.
+        opts.removeCode === false
+          ? m.replace(/```/g, " ")
+          : " " + codeBlockLabel(m) + " ",
       )
       // Inline code is always read as plain text (a short `/tts on` should be
       // heard, not dropped).
       .replace(/`([^`]*)`/g, "$1")
-      .replace(/!\[([^\]]*)\]\([^)]*\)/g, "$1") // links -> label text
-      .replace(/!\[([^\]]*)\]\([^)]*\)/g, " [image] ") // images
+      // Images first, then links -> label text (order matters: images are a
+      // syntactic subset of links).
+      .replace(/!\[([^\]]*)\]\([^)]*\)/g, " [image] ")
+      .replace(/\[([^\]]*)\]\([^)]*\)/g, "$1")
       .replace(/^#{1,6}\s+/gm, "") // headings
-      .replace(/[*_~]/g, "") // emphasis markers
+      // Emphasis markers only outside words, so PI_TTS_PROVIDER, snake_case,
+      // and tilde ranges survive; **bold**, _italic_, ~~strike~~ are stripped.
+      .replace(/(?<![\w~])[*_~]+|[*_~]+(?![\w~])/g, "")
       .replace(/\n{3,}/g, "\n\n")
       .replace(/[ \t]+\n/g, "\n")
       .trim();
@@ -100,17 +112,30 @@ export function cleanTextForSpeech(
 // Extension
 // ---------------------------------------------------------------------------
 
+type Notify = (msg: string, kind?: "info" | "error" | "warning") => void;
+
+interface SpeakResult {
+  ok: boolean;
+  error?: string;
+  providerId?: string;
+  player?: string;
+}
+
 export default function (pi: ExtensionAPI) {
   let agentDir = "";
   let cwd = "";
+  let trusted = false;
   let autoSpeak = false;
   let lastHandle: PlayHandle | null = null;
   let lastAssistantText = "";
   let autoSpeakQueue = Promise.resolve();
   let queueGeneration = 0;
+  // Cancels the synthesis of whichever utterance is in flight; /tts stop and
+  // session teardown abort it so queued work dies instead of still playing.
+  let activeAbort: AbortController | null = null;
   let slowToolTimer: ReturnType<typeof setTimeout> | null = null;
   let slowToolCallId: string | null = null;
-  let uiNotify: (msg: string, kind?: "info" | "error" | "warning") => void = () => {};
+  let uiNotify: Notify = () => {};
 
   // Files touched by write/edit tool calls in a single assistant message.
   function editedFilesFromMessage(message: unknown): string[] {
@@ -120,9 +145,10 @@ export default function (pi: ExtensionAPI) {
     for (const item of msg.content) {
       const c = item as { type?: unknown; name?: unknown; arguments?: unknown };
       if (c?.type !== "toolCall" || typeof c.name !== "string") continue;
+      if (c.name !== "write" && c.name !== "edit") continue;
       const args = c.arguments as { path?: unknown } | undefined;
       const filePath = args && typeof args.path === "string" ? args.path : "";
-      if (!filePath || (c.name !== "write" && c.name !== "edit" && c.name !== "replace" && c.name !== "insert")) continue;
+      if (!filePath) continue;
       if (!files.includes(filePath)) files.push(filePath);
     }
     return files;
@@ -135,22 +161,26 @@ export default function (pi: ExtensionAPI) {
   function describeChanges(files: string[]): string {
     if (files.length === 0) return "";
     const names = files.map(basename);
+    if (names.length === 1) return `I made changes to ${names[0]}.`;
     const shown = names.slice(0, 3).join(", ");
     const more = names.length > 3 ? ` and ${names.length - 3} more` : "";
-    return files.length === 1
-      ? `I made changes to ${names[0]}.`
-      : `I made changes to ${shown}${more}.`;
+    return `I made changes to ${shown}${more}.`;
   }
-  const getConfig = (): TtsConfig => loadTtsConfig(cwd, agentDir);
-  function setUiNotify(fn: (msg: string, kind?: "info" | "error" | "warning") => void): void {
+
+  const getConfig = (): TtsConfig => loadTtsConfig(cwd, agentDir, trusted);
+  function setUiNotify(fn: Notify): void {
     uiNotify = fn;
   }
+  function stopPlayback(): void {
+    activeAbort?.abort();
+    activeAbort = null;
+    lastHandle?.stop();
+    lastHandle = null;
+  }
   function clearSlowToolTimer(): void {
-    if (slowToolTimer) {
-      clearTimeout(slowToolTimer);
-      slowToolTimer = null;
-      slowToolCallId = null;
-    }
+    clearTimeout(slowToolTimer ?? undefined);
+    slowToolTimer = null;
+    slowToolCallId = null;
   }
   // Short spoken label for an in-flight tool call, e.g. "Running npm install".
   function slowToolLabel(name: string, args: unknown): string {
@@ -158,12 +188,13 @@ export default function (pi: ExtensionAPI) {
     const pick = (...keys: string[]): string => {
       for (const k of keys) {
         const v = a[k];
-        if (typeof v === "string" && v.trim()) return v.trim().split("\n")[0].slice(0, 80);
+        if (typeof v === "string" && v.trim())
+          return v.trim().split("\n")[0].slice(0, 80);
       }
       return "";
     };
     if (name === "bash") return "Running command: " + (pick("command") || "shell");
-    if (name === "write" || name === "edit" || name === "replace" || name === "insert")
+    if (name === "write" || name === "edit")
       return "Working on " + basename(pick("path"));
     return "Working with " + name + " tool";
   }
@@ -185,78 +216,68 @@ export default function (pi: ExtensionAPI) {
     return "";
   }
 
-  function readCustomPlayerCommand(config: TtsConfig): string | undefined {
-    if (config.playerCommand) return config.playerCommand;
-    const players = config.players ?? {};
-    for (const p of Object.values(players)) {
-      if (p && typeof p.command === "string") return p.command;
-    }
-    return undefined;
-  }
-
   // Sequential speech queue: each utterance runs to completion before the
   // next starts. Never blocks the caller and never drops text while busy.
   function enqueueSpeak(
     text: string,
-    opts: {
-      voice?: string;
-      notify?: (msg: string, kind?: "info" | "error" | "warning") => void;
-      signal?: AbortSignal;
-    } = {},
-  ): Promise<{ ok: boolean; error?: string; providerId?: string; player?: string }> {
+    opts: { voice?: string; notify?: Notify } = {},
+  ): Promise<SpeakResult> {
     const gen = queueGeneration;
-    const result: Promise<{ ok: boolean; error?: string; providerId?: string; player?: string }> =
-      autoSpeakQueue.then(async () => {
-        // A stop since enqueue cancels this (and later) queued utterances.
-        if (gen !== queueGeneration) return { ok: false, error: "Stopped" };
-        if (!text || !text.trim()) return { ok: false, error: "Nothing to speak" };
-        const config = getConfig();
-        try {
-          const providers = createProviders(config);
-          const provider: TtsProvider = await resolveProvider(config, providers);
-          const synthesis = await provider.synthesize(text.trim(), {
-            voice: opts.voice,
-            signal: opts.signal,
-          });
-          const playerSpec = await resolvePlayer(
-            synthesis.filePath,
-            synthesis.ext,
-            readCustomPlayerCommand(config),
-          );
-          if (!playerSpec) {
-            await cleanupFile(synthesis.filePath);
-            return {
-              ok: false,
-              error:
-                `Audio generated by ${provider.id} but no player found. ` +
-                "Install mpv/ffplay/aplay or set tts.playerCommand.",
-            };
-          }
-          // Start playback, then hold the queue until it finishes so the next
-          // message doesn't cut this one off mid-utterance.
-          lastHandle?.stop();
-          const handle = playFile(playerSpec, {
-            onDone: (err) => {
-              void cleanupFile(synthesis.filePath);
-              if (err) opts.notify?.(`TTS playback error: ${err.message}`, "error");
-            },
-          });
-          lastHandle = handle;
-          opts.notify?.(`🔊 Speaking via ${provider.id} → ${playerSpec.id}`, "info");
-          if (handle) await handle.done;
-          return { ok: true, providerId: provider.id, player: playerSpec.id };
-        } catch (e: unknown) {
-          return { ok: false, error: e instanceof Error ? e.message : String(e) };
+    const result = autoSpeakQueue.then(async (): Promise<SpeakResult> => {
+      // A stop since enqueue cancels this (and later) queued utterances.
+      if (gen !== queueGeneration) return { ok: false, error: "Stopped" };
+      if (!text || !text.trim()) return { ok: false, error: "Nothing to speak" };
+      const config = getConfig();
+      const abort = new AbortController();
+      activeAbort = abort;
+      try {
+        const providers = createProviders(config);
+        const provider: TtsProvider = await resolveProvider(config, providers);
+        const synthesis = await provider.synthesize(text.trim(), {
+          voice: opts.voice,
+          signal: abort.signal,
+        });
+        const playerSpec = resolvePlayer(
+          synthesis.filePath,
+          synthesis.ext,
+          config.playerCommand,
+        );
+        if (!playerSpec) {
+          await cleanupFile(synthesis.filePath);
+          return {
+            ok: false,
+            error:
+              `Audio generated by ${provider.id} but no player found. ` +
+              "Install mpv/ffplay/aplay or set tts.playerCommand.",
+          };
         }
-      });
+        // Start playback, then hold the queue until it finishes so the next
+        // message doesn't cut this one off mid-utterance.
+        lastHandle?.stop();
+        const handle = playFile(playerSpec, {
+          onDone: (err) => {
+            void cleanupFile(synthesis.filePath);
+            if (err) opts.notify?.(`TTS playback error: ${err.message}`, "error");
+          },
+        });
+        lastHandle = handle;
+        opts.notify?.(`🔊 Speaking via ${provider.id} → ${playerSpec.id}`, "info");
+        if (handle) await handle.done;
+        return { ok: true, providerId: provider.id, player: playerSpec.id };
+      } catch (e: unknown) {
+        if (gen !== queueGeneration) return { ok: false, error: "Stopped" };
+        return { ok: false, error: e instanceof Error ? e.message : String(e) };
+      } finally {
+        if (activeAbort === abort) activeAbort = null;
+      }
+    });
     // Re-arm the queue so the next utterance waits for this one's playback to
     // finish. Swallow rejections so a single failure never wedges the chain.
-    autoSpeakQueue = result.catch(() => undefined).then(() => undefined);
+    autoSpeakQueue = result.then(
+      () => undefined,
+      () => undefined,
+    );
     return result;
-  }
-
-  function cleanupTts(agentDirPath: string, patch: Partial<TtsConfig>): void {
-    writeTtsSetting(agentDirPath, patch);
   }
 
   // -------------------------------------------------------------------------
@@ -266,6 +287,7 @@ export default function (pi: ExtensionAPI) {
   pi.on("session_start", (_event, ctx) => {
     agentDir = getAgentDir();
     cwd = ctx.cwd;
+    trusted = ctx.isProjectTrusted();
     const config = getConfig();
     autoSpeak = config.auto?.speak === true;
     if (ctx.hasUI) setUiNotify((msg, kind) => ctx.ui.notify(msg, kind ?? "info"));
@@ -273,8 +295,7 @@ export default function (pi: ExtensionAPI) {
   });
   pi.on("session_shutdown", () => {
     queueGeneration++;
-    lastHandle?.stop();
-    lastHandle = null;
+    stopPlayback();
     clearSlowToolTimer();
   });
   // "Still working" cue: speaks a short label when the last tool has been
@@ -340,10 +361,20 @@ export default function (pi: ExtensionAPI) {
     ];
   }
 
+  function speakNow(text: string, notify: Notify): void {
+    const p = enqueueSpeak(text, { notify });
+    notify("🔊 Queued", "info");
+    void p.then((r) => {
+      // "Stopped" is a /tts stop outcome, not an error worth a notice.
+      if (!r.ok && r.error !== "Stopped")
+        notify(`TTS error: ${r.error}`, "error");
+    });
+  }
+
   pi.registerCommand("tts", {
     description:
       "Text-to-speech: /tts [on|off|say <text>|last|stop|status|provider <id>|voice <name>]",
-    getArgumentCompletions(prefix: string): { value: string; label: string }[] {
+    getArgumentCompletions(prefix: string) {
       const items = [
         { value: "on", label: "on — auto-speak assistant replies" },
         { value: "off", label: "off — disable auto-speak" },
@@ -362,18 +393,15 @@ export default function (pi: ExtensionAPI) {
     async handler(args, ctx) {
       agentDir = getAgentDir();
       cwd = ctx.cwd;
+      trusted = ctx.isProjectTrusted();
       const config = getConfig();
       const a = (args ?? "").trim();
-      const notify = (msg: string, kind?: "info" | "error" | "warning") =>
-        ctx.ui.notify(msg, kind ?? "info");
+      const notify: Notify = (msg, kind) => ctx.ui.notify(msg, kind ?? "info");
 
       if (!a || a === "status") {
         const providers = createProviders(config);
-        const available = [];
-        for (const p of providers) {
-          if (await p.available()) available.push(p.id);
-        }
-        const players = await listAvailablePlayers();
+        const available = providers.filter((p) => p.available()).map((p) => p.id);
+        const players = listAvailablePlayers();
         let resolvedId = "none";
         try {
           resolvedId = (await resolveProvider(config, providers)).id;
@@ -391,25 +419,22 @@ export default function (pi: ExtensionAPI) {
 
       if (a === "on") {
         autoSpeak = true;
-        cleanupTts(agentDir, { auto: { speak: true } });
+        writeTtsSetting(agentDir, { auto: { speak: true } });
         notify("🔊 Auto-speak: ON", "info");
         return;
       }
       if (a === "off") {
         autoSpeak = false;
-        cleanupTts(agentDir, { auto: { speak: false } });
+        writeTtsSetting(agentDir, { auto: { speak: false } });
         notify("🔇 Auto-speak: OFF", "info");
         return;
       }
       if (a === "stop") {
-        // Cancel anything queued, then stop whatever is playing.
+        // Cancel anything queued, abort in-flight synthesis, kill playback.
         queueGeneration++;
-        if (lastHandle) {
-          lastHandle.stop();
-          notify("⏹ Stopped", "info");
-        } else {
-          notify("Nothing playing", "info");
-        }
+        const wasActive = lastHandle !== null || activeAbort !== null;
+        stopPlayback();
+        notify(wasActive ? "⏹ Stopped" : "Nothing playing", "info");
         return;
       }
       if (a.startsWith("say ")) {
@@ -420,11 +445,7 @@ export default function (pi: ExtensionAPI) {
         }
         // Enqueue and return immediately — pi awaits command handlers, so we
         // must not block the TUI on playback.
-        const p = enqueueSpeak(text, { notify });
-        notify("🔊 Queued", "info");
-        void p.then((r) => {
-          if (!r.ok) notify(`TTS error: ${r.error}`, "error");
-        });
+        speakNow(text, notify);
         return;
       }
       if (a === "last") {
@@ -437,11 +458,8 @@ export default function (pi: ExtensionAPI) {
           notify("No previous assistant reply found", "warning");
           return;
         }
-        const p = enqueueSpeak(text, { notify });
-        notify("🔊 Queued", "info");
-        void p.then((r) => {
-          if (!r.ok) notify(`TTS error: ${r.error}`, "error");
-        });
+        speakNow(text, notify);
+        return;
       }
 
       if (a.startsWith("provider ")) {
@@ -453,7 +471,7 @@ export default function (pi: ExtensionAPI) {
           );
           return;
         }
-        cleanupTts(agentDir, { provider: id });
+        writeTtsSetting(agentDir, { provider: id });
         notify(`Provider set to: ${id}`, "info");
         return;
       }
@@ -467,7 +485,7 @@ export default function (pi: ExtensionAPI) {
           );
           return;
         }
-        cleanupTts(agentDir, { voice });
+        writeTtsSetting(agentDir, { voice });
         notify(`Voice set to: ${voice}`, "info");
         return;
       }

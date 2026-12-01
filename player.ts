@@ -12,7 +12,7 @@ interface PlayerSpec {
   /** Builds argv for a given file. Return null if this player can't handle the format. */
   buildArgs(filePath: string, ext: string): string[] | null;
   /** Whether this player is installed. */
-  installed(): Promise<boolean>;
+  installed(): boolean;
 }
 
 // Order = preference. Broad-format players (mpv, ffplay) first for cloud output,
@@ -26,7 +26,7 @@ const PLAYERS: PlayerSpec[] = [
       "--idle=no",
       filePath,
     ],
-    installed: async () => (await findBinary("mpv")) != null,
+    installed: () => findBinary("mpv") != null,
   },
   {
     id: "ffplay",
@@ -38,38 +38,38 @@ const PLAYERS: PlayerSpec[] = [
       "-i",
       filePath,
     ],
-    installed: async () => (await findBinary("ffplay")) != null,
+    installed: () => findBinary("ffplay") != null,
   },
   {
     id: "play",
     // sox: handles many formats via its built-in support.
     buildArgs: (filePath) => [filePath],
-    installed: async () => (await findBinary("play")) != null,
+    installed: () => findBinary("play") != null,
   },
   {
     id: "aplay",
     // ALSA native PCM: wav only.
     buildArgs: (filePath, ext) => (ext === ".wav" ? [filePath] : null),
-    installed: async () => (await findBinary("aplay")) != null,
+    installed: () => findBinary("aplay") != null,
   },
   {
     id: "paplay",
     // PulseAudio native PCM: wav/ogg only.
     buildArgs: (filePath, ext) =>
       ext === ".wav" || ext === ".ogg" ? [filePath] : null,
-    installed: async () => (await findBinary("paplay")) != null,
+    installed: () => findBinary("paplay") != null,
   },
   {
     id: "afplay",
     // macOS native.
     buildArgs: (filePath) => [filePath],
-    installed: async () => (await findBinary("afplay")) != null,
+    installed: () => findBinary("afplay") != null,
   },
   {
     id: "pw-play",
     // PipeWire.
     buildArgs: (filePath, ext) => (ext === ".wav" ? [filePath] : null),
-    installed: async () => (await findBinary("pw-play")) != null,
+    installed: () => findBinary("pw-play") != null,
   },
 ];
 
@@ -84,11 +84,11 @@ export interface PlayerResolution {
  * Resolve the best player for a file. Returns null if none found.
  * customCommand is a template with {outputFile} placeholder (tts.playerCommand).
  */
-export async function resolvePlayer(
+export function resolvePlayer(
   filePath: string,
   ext: string,
   customCommand?: string,
-): Promise<PlayerResolution | null> {
+): PlayerResolution | null {
   // Custom template takes precedence if configured.
   if (customCommand) {
     const command = customCommand.split("{outputFile}").join(filePath);
@@ -96,7 +96,7 @@ export async function resolvePlayer(
   }
 
   for (const player of PLAYERS) {
-    if (!(await player.installed())) continue;
+    if (!player.installed()) continue;
     const args = player.buildArgs(filePath, ext);
     if (!args) continue;
     return { id: player.id, cmd: player.id, args };
@@ -123,33 +123,33 @@ export function playFile(
   const { onDone } = opts;
   let child: ReturnType<typeof spawn> | null = null;
 
-  const done = new Promise<void>((resolve) => {
-    try {
-      child = spawn(spec.cmd, spec.args, {
-        stdio: "ignore",
-        detached: true,
-      });
-      child.on("error", (err) => {
-        onDone?.(err);
-        resolve();
-      });
-      child.on("exit", () => {
-        onDone?.(null);
-        resolve();
-      });
-      child.unref();
-    } catch (err) {
-      onDone?.(err instanceof Error ? err : new Error(String(err)));
+  const { promise: done, resolve } = Promise.withResolvers<void>();
+  try {
+    child = spawn(spec.cmd, spec.args, {
+      stdio: "ignore",
+      detached: true,
+    });
+    child.on("error", (err) => {
+      onDone?.(err);
       resolve();
-    }
-  });
+    });
+    child.on("exit", () => {
+      onDone?.(null);
+      resolve();
+    });
+    child.unref();
+  } catch (err) {
+    onDone?.(err instanceof Error ? err : new Error(String(err)));
+    resolve();
+  }
 
   return {
     id: spec.id,
     done,
     stop() {
-      if (child && child.pid) {
+      if (child?.pid) {
         try {
+          // The child is detached (process group leader); SIGKILL the pid.
           process.kill(child.pid, "SIGKILL");
         } catch {
           /* already gone */
@@ -160,10 +160,8 @@ export function playFile(
 }
 
 /** List which audio players are installed (for /tts status). */
-export async function listAvailablePlayers(): Promise<string[]> {
-  const found: string[] = [];
-  for (const player of PLAYERS) {
-    if (await player.installed()) found.push(player.id);
-  }
-  return found;
+export function listAvailablePlayers(): string[] {
+  return PLAYERS.filter((player) => player.installed()).map(
+    (player) => player.id,
+  );
 }
