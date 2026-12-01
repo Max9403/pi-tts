@@ -46,9 +46,12 @@ Then restart pi or run `/reload`.
 | `/tts stop` | Stop playback and cancel queued speech |
 | `/tts provider <id>` | Set provider: `auto`, `piper`, `openai`, `espeak-ng`, `custom` |
 | `/tts voice <name>` | Set voice (e.g. `en_US-amy-medium`, `alloy`, `en-us+f3`) |
+| `/tts voices` | List installed piper voice names |
 
 Provider auto-detection order (when `provider: "auto"`):
-**piper > openai > espeak-ng > custom**.
+**piper > openai > espeak-ng > custom**. In `auto` mode, if the chosen
+provider's synthesis fails (corrupt model, API error), the next available
+provider is tried before reporting an error.
 
 ## Configuration
 
@@ -70,7 +73,9 @@ All keys optional; project settings override global. Values may use
       "maxChars": 0
     },
     "provider": "auto",
+    "speed": 1.0,
     "voice": "en_US-amy-medium",
+    "stream": { "speak": true },
     "piper": {
       "modelPath": "",
       "dataDir": "",
@@ -112,10 +117,13 @@ All keys optional; project settings override global. Values may use
 - **`text.removeCode`** — replace code blocks with signposts instead of
   reading them (default `true`). Inline code is always read as plain text.
 - **`provider`** — `"auto"` or a provider id.
+- **`speed`** — playback rate for all providers, 0.25-4.0 (default `1`).
+  Maps to piper `length_scale` (inverse), espeak-ng wpm, and the OpenAI
+  `speed` parameter. Provider-level speed options still apply on top.
+- **`stream.speak`** — speak whole sentences while the reply is still
+  generating (default `false` = speak when each message ends). Sentences
+  wait for unclosed code fences, so code is never read raw mid-stream.
 - **`voice`** — default voice (format depends on provider).
-- **`playerCommand`** — custom player template; `{outputFile}` is replaced
-  (e.g. `"mpv --really-quiet --no-video {outputFile}"`). Takes precedence over
-  auto-detected players.
 
 ### Piper tuning
 
@@ -132,6 +140,7 @@ All keys optional; project settings override global. Values may use
 
 1. **Per-message speech** — each assistant message is spoken when it finishes
    (in order). Messages with no text (pure tool calls or reasoning) are skipped.
+   With `stream.speak`, each *sentence* is spoken as soon as it completes.
 2. **Code handling** — fenced code blocks become signposts
    ("Code block in Python"), never raw code. Inline code is read as-is.
    Messages that contain file edits also get a summary:
@@ -153,6 +162,7 @@ src/config.ts     settings.json "tts" key: merge, env, interpolation, writes
 src/text.ts       markdown -> speakable text
 src/providers.ts  piper / openai / espeak-ng / custom synthesis
 src/player.ts     audio player detection and playback
+tests/            bun test suites (text cleaning, extension streaming)
 ```
 
 ## Adding a provider

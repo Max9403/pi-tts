@@ -111,8 +111,14 @@ export interface TtsConfig {
   auto?: { speak?: boolean; maxChars?: number; slowToolMs?: number };
   /** Text options for automatic speaking. */
   text?: { stripMarkdown?: boolean; removeCode?: boolean; maxChars?: number };
+  /** Speak whole sentences while the reply streams (default off: speak at
+  message end). Sentences inside unclosed code fences wait for the fence. */
+  stream?: { speak?: boolean };
   /** Active provider id or "auto" (detect best available). */
   provider?: string;
+  /** Playback rate for all providers, 0.25-4.0 (1 = natural). Maps to
+  piper length_scale, espeak-ng wpm, and the OpenAI speed parameter. */
+  speed?: number;
   /** Default voice, e.g. "en-us+f3", "en_US-lessac-medium", "alloy". */
   voice?: string;
   /** Custom player command template. {outputFile} is replaced. */

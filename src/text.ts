@@ -76,3 +76,61 @@ export function cleanTextForSpeech(
   }
   return out.trim();
 }
+
+/** Progress result for sentence-level streaming. */
+export interface StreamProgress {
+  /** Raw markdown safe to speak since `consumed`, or "" when nothing new. */
+  region: string;
+  /** Offset to pass back as `consumed` on the next call. */
+  consumed: number;
+}
+
+/**
+ * Split off whole sentences that are safe to speak while the message is
+ * still streaming. Never consumes inside an unclosed code fence and only
+ * cuts at real sentence boundaries, so mid-sentence and mid-fence content
+ * waits; the caller must speak the remainder when the message ends.
+ */
+export function extractSpeakableProgress(
+  text: string,
+  consumed: number,
+): StreamProgress {
+  let safe = consumed; // last offset that may be consumed (outside fences)
+  let inFence = false;
+  for (let i = 0; i < text.length; i++) {
+    const lineStart = i === 0 || text[i - 1] === "\n";
+    if (lineStart && text.startsWith("```", i)) {
+      const eol = text.indexOf("\n", i);
+      const lineEnd = eol === -1 ? text.length : eol;
+      if (inFence) {
+        inFence = false;
+        safe = Math.max(safe, lineEnd); // fence closed: block is consumable
+      } else {
+        inFence = true;
+      }
+      i = lineEnd;
+      continue;
+    }
+    if (inFence) continue;
+    if (text[i] !== "." && text[i] !== "!" && text[i] !== "?") continue;
+    // Collapse punctuation runs ("...", "?!") before judging.
+    let end = i;
+    while (end + 1 < text.length && ".!?".includes(text[end + 1])) end++;
+    const after = text[end + 1];
+    const after2 = text[end + 2];
+    // A sentence ends at text end, or whitespace followed by the start of a
+    // new sentence (capital, quote, bracket). Decimals ("1.5"), "e.g. foo",
+    // and URLs stay unconsumed.
+    const terminates =
+      after === undefined ||
+      after === "\n" ||
+      (after === " " && /[A-Z"'(\[]/.test(after2 ?? ""));
+    if (terminates) {
+      safe = Math.max(safe, end + 1);
+      i = end;
+    }
+  }
+  if (safe <= consumed) return { region: "", consumed };
+  return { region: text.slice(consumed, safe), consumed: safe };
+}
+

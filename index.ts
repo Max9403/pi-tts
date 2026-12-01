@@ -12,17 +12,22 @@
 //   /tts stop              — stop current playback and cancel queued speech
 //   /tts provider <id>     — set provider: auto|piper|openai|espeak-ng|custom
 //   /tts voice <name>      — set voice (e.g. en_US-lessac-medium, alloy, en-us+f3)
+//   /tts voices            — list installed voice names (piper)
 //
 // Config: "tts" key in settings.json (global or project), see README.md.
 
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { readdirSync, rmSync, statSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { loadTtsConfig, writeTtsSetting, type TtsConfig } from "./src/config.ts";
 import {
   createProviders,
   cleanupFile,
+  listInstalledVoices,
   resolveProvider,
-  type TtsProvider,
+  synthesizeWithFallback,
 } from "./src/providers.ts";
 import {
   listAvailablePlayers,
@@ -30,7 +35,10 @@ import {
   resolvePlayer,
   type PlayHandle,
 } from "./src/player.ts";
-import { cleanTextForSpeech } from "./src/text.ts";
+import {
+  cleanTextForSpeech,
+  extractSpeakableProgress,
+} from "./src/text.ts";
 
 // ---------------------------------------------------------------------------
 // Extension
@@ -60,6 +68,34 @@ export default function (pi: ExtensionAPI) {
   let slowToolTimer: ReturnType<typeof setTimeout> | null = null;
   let slowToolCallId: string | null = null;
   let uiNotify: Notify = () => {};
+  // Sentence streaming: how much of the currently-generating assistant
+  // message has already been enqueued for speech.
+  let streamConsumed = 0;
+  let streamingMessage = false;
+  // Per-utterance stream errors would spam during a provider outage;
+  // surface at most one per cooldown.
+  let lastStreamErrorAt = 0;
+  const STREAM_ERROR_COOLDOWN_MS = 30_000;
+
+  // Best effort: remove synthesis temp dirs orphaned by crashes in previous
+  // runs (a crashed piper run can leave a 60MB wav behind).
+  function sweepStaleTempDirs(): void {
+    try {
+      const hourAgo = Date.now() - 3_600_000;
+      for (const name of readdirSync(tmpdir())) {
+        if (!name.startsWith("pi-tts-")) continue;
+        const p = join(tmpdir(), name);
+        try {
+          if (statSync(p).mtimeMs < hourAgo)
+            rmSync(p, { recursive: true, force: true });
+        } catch {
+          /* raced with another cleanup */
+        }
+      }
+    } catch {
+      /* best effort */
+    }
+  }
 
   // Files touched by write/edit tool calls in a single assistant message.
   function editedFilesFromMessage(message: unknown): string[] {
@@ -92,6 +128,13 @@ export default function (pi: ExtensionAPI) {
   }
 
   const getConfig = (): TtsConfig => loadTtsConfig(cwd, agentDir, trusted);
+  function cleanOpts(config: TtsConfig) {
+    return {
+      stripMarkdown: config.text?.stripMarkdown,
+      removeCode: config.text?.removeCode,
+      maxChars: config.text?.maxChars ?? config.auto?.maxChars,
+    };
+  }
   function setUiNotify(fn: Notify): void {
     uiNotify = fn;
   }
@@ -144,7 +187,12 @@ export default function (pi: ExtensionAPI) {
   // next starts. Never blocks the caller and never drops text while busy.
   function enqueueSpeak(
     text: string,
-    opts: { voice?: string; notify?: Notify } = {},
+    opts: {
+      voice?: string;
+      notify?: Notify;
+      /** Stream fragments skip the "Speaking via..." notice (would spam). */
+      quiet?: boolean;
+    } = {},
   ): Promise<SpeakResult> {
     const gen = queueGeneration;
     const result = autoSpeakQueue.then(async (): Promise<SpeakResult> => {
@@ -155,12 +203,11 @@ export default function (pi: ExtensionAPI) {
       const abort = new AbortController();
       activeAbort = abort;
       try {
-        const providers = createProviders(config);
-        const provider: TtsProvider = await resolveProvider(config, providers);
-        const synthesis = await provider.synthesize(text.trim(), {
-          voice: opts.voice,
-          signal: abort.signal,
-        });
+        const { provider, synthesis } = await synthesizeWithFallback(
+          config,
+          text.trim(),
+          { voice: opts.voice, signal: abort.signal },
+        );
         const playerSpec = resolvePlayer(
           synthesis.filePath,
           synthesis.ext,
@@ -185,7 +232,8 @@ export default function (pi: ExtensionAPI) {
           },
         });
         lastHandle = handle;
-        opts.notify?.(`🔊 Speaking via ${provider.id} → ${playerSpec.id}`, "info");
+        if (!opts.quiet)
+          opts.notify?.(`🔊 Speaking via ${provider.id} → ${playerSpec.id}`, "info");
         if (handle) await handle.done;
         return { ok: true, providerId: provider.id, player: playerSpec.id };
       } catch (e: unknown) {
@@ -212,10 +260,18 @@ export default function (pi: ExtensionAPI) {
     agentDir = getAgentDir();
     cwd = ctx.cwd;
     trusted = ctx.isProjectTrusted();
+    sweepStaleTempDirs();
     const config = getConfig();
     autoSpeak = config.auto?.speak === true;
     if (ctx.hasUI) setUiNotify((msg, kind) => ctx.ui.notify(msg, kind ?? "info"));
-    if (autoSpeak) ctx.ui.notify("🔊 pi-tts: auto-speak ON", "info");
+    if (autoSpeak) {
+      ctx.ui.notify(
+        config.stream?.speak
+          ? "🔊 pi-tts: auto-speak ON (sentence streaming)"
+          : "🔊 pi-tts: auto-speak ON",
+        "info",
+      );
+    }
   });
   pi.on("session_shutdown", () => {
     queueGeneration++;
@@ -240,26 +296,66 @@ export default function (pi: ExtensionAPI) {
     slowToolTimer = setTimeout(() => {
       slowToolTimer = null;
       slowToolLastCueAt = Date.now();
-      void enqueueSpeak("Still working: " + label, { notify: uiNotify });
+      void enqueueSpeak("Still working: " + label, {
+        notify: uiNotify,
+        quiet: true,
+      });
     }, slowMs);
   });
   pi.on("tool_execution_end", (event) => {
     if (event.toolCallId === slowToolCallId) clearSlowToolTimer();
   });
-  // Speak each assistant message as it finishes (per-message, in order).
-  // Blank messages (pure reasoning / tool calls only) are skipped.
+
+  // Sentence streaming: speak each whole sentence as it finishes generating,
+  // instead of waiting for the entire message. extractSpeakableProgress never
+  // cuts inside an unclosed code fence, so code never leaks into speech; the
+  // post-fence remainder and the trailing file-change summary speak at
+  // message_end.
+  pi.on("message_start", (_event, ctx) => {
+    streamConsumed = 0;
+    streamingMessage =
+      autoSpeak && getConfig().stream?.speak === true && ctx.hasUI;
+  });
+  pi.on("message_update", (event, ctx) => {
+    if (!streamingMessage) return;
+    const raw = assistantTextFromMessage(event.message);
+    if (!raw) return;
+    const { region, consumed } = extractSpeakableProgress(raw, streamConsumed);
+    if (!region) return;
+    streamConsumed = consumed;
+    const config = getConfig();
+    const spoken = cleanTextForSpeech(region, cleanOpts(config));
+    if (!spoken) return;
+    const notify: Notify = (msg, kind) => ctx.ui.notify(msg, kind ?? "info");
+    void enqueueSpeak(spoken, { notify, quiet: true }).then((r) => {
+      if (r.ok || r.error === "Stopped" || r.error === "Nothing to speak") return;
+      const now = Date.now();
+      if (now - lastStreamErrorAt >= STREAM_ERROR_COOLDOWN_MS) {
+        lastStreamErrorAt = now;
+        notify(`TTS stream error: ${r.error}`, "warning");
+      }
+    });
+  });
+
+  // Speak what sentence streaming left over (or the whole message when
+  // streaming is off). Blank messages (pure reasoning / tool calls only) are
+  // skipped.
   pi.on("message_end", (event, ctx) => {
     if (ctx.hasUI) setUiNotify((msg, kind) => ctx.ui.notify(msg, kind ?? "info"));
     const raw = assistantTextFromMessage(event.message);
     if (!raw) return;
     lastAssistantText = raw;
+    const consumedAtEnd = streamConsumed;
+    const spokeStreamed = streamingMessage && consumedAtEnd > 0;
+    streamingMessage = false;
+    streamConsumed = 0;
     if (!autoSpeak) return;
     const config = getConfig();
-    const spoken = cleanTextForSpeech(raw, {
-      stripMarkdown: config.text?.stripMarkdown,
-      removeCode: config.text?.removeCode,
-      maxChars: config.text?.maxChars ?? config.auto?.maxChars,
-    });
+    // With streaming, everything up to consumedAtEnd already went to speech;
+    // only the tail after the last completed sentence remains. The file-
+    // change summary rides along so mostly-code messages aren't silent.
+    const remaining = spokeStreamed ? raw.slice(consumedAtEnd) : raw;
+    const spoken = cleanTextForSpeech(remaining, cleanOpts(config));
     // When the message is mostly code, add a short file-change summary so the
     // user still hears something useful instead of silence.
     const changes = describeChanges(editedFilesFromMessage(event.message));
@@ -267,6 +363,7 @@ export default function (pi: ExtensionAPI) {
     if (!text) return;
     void enqueueSpeak(text, {
       notify: (msg, kind) => ctx.ui.notify(msg, kind ?? "info"),
+      quiet: spokeStreamed,
     });
   });
 
@@ -278,9 +375,10 @@ export default function (pi: ExtensionAPI) {
 
   function statusLines(config: TtsConfig): string[] {
     return [
-      `auto-speak: ${autoSpeak ? "ON" : "off"}`,
+      `auto-speak: ${autoSpeak ? "ON" : "off"}${config.stream?.speak ? " (streaming)" : ""}`,
       `provider:   ${config.provider ?? "auto"}`,
       `voice:      ${config.voice || "(provider default)"}`,
+      `speed:      ${config.speed ?? 1}x`,
       `players:    ${config.playerCommand ? "custom command" : "auto-detect"}`,
     ];
   }
@@ -297,7 +395,7 @@ export default function (pi: ExtensionAPI) {
 
   pi.registerCommand("tts", {
     description:
-      "Text-to-speech: /tts [on|off|say <text>|last|stop|status|provider <id>|voice <name>]",
+      "Text-to-speech: /tts [on|off|say <text>|last|stop|status|provider <id>|voice <name>|voices]",
     getArgumentCompletions(prefix: string) {
       const items = [
         { value: "on", label: "on — auto-speak assistant replies" },
@@ -311,6 +409,7 @@ export default function (pi: ExtensionAPI) {
           label: "provider <id> — piper|openai|espeak-ng|custom|auto",
         },
         { value: "voice ", label: "voice <name> — set voice" },
+        { value: "voices", label: "voices — list installed voice names" },
       ];
       return items.filter((i) => i.value.startsWith(prefix));
     },
@@ -319,6 +418,8 @@ export default function (pi: ExtensionAPI) {
       cwd = ctx.cwd;
       trusted = ctx.isProjectTrusted();
       const config = getConfig();
+      // Hand-edited settings.json take effect from the next /tts command on.
+      autoSpeak = config.auto?.speak === true;
       const a = (args ?? "").trim();
       const notify: Notify = (msg, kind) => ctx.ui.notify(msg, kind ?? "info");
 
@@ -373,16 +474,24 @@ export default function (pi: ExtensionAPI) {
         return;
       }
       if (a === "last") {
-        const text = cleanTextForSpeech(lastAssistantText, {
-          stripMarkdown: config.text?.stripMarkdown,
-          removeCode: config.text?.removeCode,
-          maxChars: config.text?.maxChars ?? config.auto?.maxChars,
-        });
+        const text = cleanTextForSpeech(lastAssistantText, cleanOpts(config));
         if (!text) {
           notify("No previous assistant reply found", "warning");
           return;
         }
         speakNow(text, notify);
+        return;
+      }
+      if (a === "voices") {
+        const voices = listInstalledVoices();
+        if (voices.length === 0) {
+          notify("No piper voices installed", "warning");
+          return;
+        }
+        notify(`piper voices (${voices.length}):`, "info");
+        // Chunk the list so each notification stays readable.
+        for (let i = 0; i < voices.length; i += 10)
+          notify("  " + voices.slice(i, i + 10).join(", "));
         return;
       }
 
@@ -415,7 +524,7 @@ export default function (pi: ExtensionAPI) {
       }
 
       notify(
-        "Usage: /tts [on|off|say <text>|last|stop|status|provider <id>|voice <name>]",
+        "Usage: /tts [on|off|say <text>|last|stop|status|provider <id>|voice <name>|voices]",
         "warning",
       );
     },

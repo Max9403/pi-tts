@@ -147,13 +147,21 @@ export function playFile(
     id: spec.id,
     done,
     stop() {
-      if (child?.pid) {
+      if (!child?.pid) return;
+      try {
+        // The child is detached, so it leads its own process group: kill the
+        // whole group (negative pid) to also take down players that spawn
+        // helper subprocesses (mpv et al. keep audio playing otherwise).
         try {
-          // The child is detached (process group leader); SIGKILL the pid.
-          process.kill(child.pid, "SIGKILL");
-        } catch {
-          /* already gone */
+          process.kill(-child.pid, "SIGKILL");
+        } catch (e: unknown) {
+          const code = (e as NodeJS.ErrnoException).code;
+          if (code === "ESRCH" || code === "EACCES" || code === "EPERM")
+            process.kill(child.pid, "SIGKILL");
+          else throw e;
         }
+      } catch {
+        /* already gone */
       }
     },
   };

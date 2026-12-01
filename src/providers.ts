@@ -33,6 +33,13 @@ export interface SynthesisResult {
   label: string;
 }
 
+/** Settings from the "tts" config root applied to every provider. */
+export interface ProviderGlobals {
+  voice?: string;
+  /** 0.25-4.0 playback rate, 1 = natural. */
+  speed?: number;
+}
+
 export interface TtsProvider {
   readonly id: string;
   readonly name: string;
@@ -194,7 +201,7 @@ export class EspeakNgProvider implements TtsProvider {
 
   constructor(
     private cfg: EspeakNgConfig,
-    private globalVoice?: string,
+    private globals: ProviderGlobals = {},
   ) {}
 
   private get command(): string {
@@ -211,10 +218,12 @@ export class EspeakNgProvider implements TtsProvider {
   ): Promise<SynthesisResult> {
     const dir = await mkdtemp(join(tmpdir(), "pi-tts-"));
     const filePath = join(dir, "out.wav");
-    const voice = opts.voice || this.cfg.voice || this.globalVoice || "";
+    const voice = opts.voice || this.cfg.voice || this.globals.voice || "";
+    // espeak-ng has no rate multiplier: fold tts.speed into the wpm value.
+    const wpm = Math.round((this.cfg.speed ?? 175) * (this.globals.speed ?? 1));
     const args = ["-w", filePath, "--stdin"];
     if (voice) args.push("-v", voice);
-    if (this.cfg.speed) args.push("-s", String(this.cfg.speed));
+    args.push("-s", String(wpm));
     if (this.cfg.pitch != null) args.push("-p", String(this.cfg.pitch));
     if (this.cfg.volume != null) args.push("-a", String(this.cfg.volume));
 
@@ -246,7 +255,7 @@ export class PiperProvider implements TtsProvider {
 
   constructor(
     private cfg: PiperConfig,
-    private globalVoice?: string,
+    private globals: ProviderGlobals = {},
   ) {}
 
   private get command(): string {
@@ -274,7 +283,7 @@ export class PiperProvider implements TtsProvider {
   private static voiceCache: Map<string, string> | null = null;
 
   /** Voice name (and quality-suffixed relative path) -> .onnx model path. */
-  private discoverVoices(): Map<string, string> {
+  static discoverVoices(): Map<string, string> {
     if (PiperProvider.voiceCache) return PiperProvider.voiceCache;
     const models = new Map<string, string>();
     const walk = (dir: string, depth = 0): void => {
@@ -346,10 +355,10 @@ export class PiperProvider implements TtsProvider {
    * instead of silently speaking in some other voice.
    */
   private resolveModel(voice?: string): string {
-    const wanted = [this.cfg.modelPath, voice, this.globalVoice].filter(
+    const wanted = [this.cfg.modelPath, voice, this.globals.voice].filter(
       (v): v is string => Boolean(v),
     );
-    const models = this.discoverVoices();
+    const models = PiperProvider.discoverVoices();
 
     for (const cand of wanted) {
       // 1. Direct path that exists.
@@ -407,7 +416,7 @@ export class PiperProvider implements TtsProvider {
     // Piper is available if it has a binary AND (a model configured OR
     // discoverable voices).
     if (this.cfg.modelPath) return true;
-    return this.discoverVoices().size > 0;
+    return PiperProvider.discoverVoices().size > 0;
   }
 
   async synthesize(
@@ -426,8 +435,13 @@ export class PiperProvider implements TtsProvider {
       args.push("--noise_scale", String(this.cfg.noiseScale));
     if (this.cfg.noiseW != null)
       args.push("--noise_w", String(this.cfg.noiseW));
-    if (this.cfg.lengthScale != null)
-      args.push("--length_scale", String(this.cfg.lengthScale));
+    // length_scale is duration-per-phoneme (inverse of rate); fold tts.speed
+    // in so a single 0.25-4.0 value speeds piper up/down like the others.
+    const speed = this.globals.speed ?? 1;
+    args.push(
+      "--length_scale",
+      String(((this.cfg.lengthScale ?? 1) / speed).toFixed(3)),
+    );
 
     const res = await runCommand(bin, args, {
       stdinText: text,
@@ -501,7 +515,7 @@ export class OpenAiProvider implements TtsProvider {
 
   constructor(
     private cfg: OpenAiConfig,
-    private globalVoice?: string,
+    private globals: ProviderGlobals = {},
   ) {}
 
   available(): boolean {
@@ -539,12 +553,15 @@ export class OpenAiProvider implements TtsProvider {
         },
         body: JSON.stringify({
           model: this.cfg.model ?? "tts-1",
-          voice: opts.voice || this.cfg.voice || this.globalVoice || "alloy",
+          voice: opts.voice || this.cfg.voice || this.globals.voice || "alloy",
           input: text,
           ...(this.cfg.responseFormat
             ? { response_format: this.cfg.responseFormat }
             : {}),
-          ...(this.cfg.speed ? { speed: this.cfg.speed } : {}),
+          // Omit when neutral: some OpenAI-compatible servers reject speed.
+          ...((this.cfg.speed ?? this.globals.speed ?? 1) !== 1
+            ? { speed: this.cfg.speed ?? this.globals.speed ?? 1 }
+            : {}),
         }),
       });
 
@@ -580,12 +597,24 @@ export class OpenAiProvider implements TtsProvider {
 
 /** Build all provider instances (availability is checked lazily). */
 export function createProviders(config: TtsConfig): TtsProvider[] {
+  const globals: ProviderGlobals = {
+    voice: config.voice,
+    speed: typeof config.speed === "number" && config.speed > 0 ? config.speed : undefined,
+  };
   return [
-    new PiperProvider(config.piper ?? {}, config.voice),
-    new OpenAiProvider(config.openai ?? {}, config.voice),
-    new EspeakNgProvider(config.espeakNg ?? {}, config.voice),
+    new PiperProvider(config.piper ?? {}, globals),
+    new OpenAiProvider(config.openai ?? {}, globals),
+    new EspeakNgProvider(config.espeakNg ?? {}, globals),
     new CustomProvider(config.custom ?? {}),
   ];
+}
+
+/** Installed piper voice names (deduped), sorted. */
+export function listInstalledVoices(): string[] {
+  const names = new Set<string>();
+  for (const name of PiperProvider.discoverVoices().keys())
+    if (!name.includes("/")) names.add(name);
+  return [...names].sort();
 }
 
 /**
@@ -620,4 +649,38 @@ export async function resolveProvider(
     "No TTS provider available. Install one: `espeak-ng` (simple), " +
       "`pipx install piper-tts` + a voice model (natural), or set OPENAI_API_KEY.",
   );
+}
+
+/**
+ * Synthesize with the resolved provider, falling back to the next available
+ * ones when synthesis itself fails (corrupt model, transient API error).
+ * An aborted signal rethrows immediately instead of trying more providers.
+ */
+export async function synthesizeWithFallback(
+  config: TtsConfig,
+  text: string,
+  opts: { voice?: string; signal?: AbortSignal },
+): Promise<{ provider: TtsProvider; synthesis: SynthesisResult }> {
+  const providers = createProviders(config);
+  const primary = await resolveProvider(config, providers);
+  // Explicit single-provider configs must not silently change provider.
+  const requested = (config.provider ?? "auto").toLowerCase();
+  const candidates =
+    requested === "auto"
+      ? [primary, ...providers.filter((p) => p !== primary && p.available())]
+      : [primary];
+
+  const errors: string[] = [];
+  for (const provider of candidates) {
+    try {
+      const synthesis = await provider.synthesize(text, opts);
+      return { provider, synthesis };
+    } catch (e: unknown) {
+      if (opts.signal?.aborted) throw new Error("cancelled");
+      errors.push(
+        `${provider.id}: ${e instanceof Error ? e.message : String(e)}`,
+      );
+    }
+  }
+  throw new Error(errors.join("; "));
 }

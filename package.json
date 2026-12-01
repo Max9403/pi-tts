@@ -4,11 +4,20 @@
   "description": "Text-to-speech for pi: speak assistant replies or any text via local or cloud TTS providers",
   "private": true,
   "type": "module",
+  "license": "MIT",
   "keywords": ["pi-package", "tts", "text-to-speech", "audio", "pi-extension"],
   "pi": {
     "extensions": ["./index.ts"]
   },
   "peerDependencies": {
     "@earendil-works/pi-coding-agent": "*"
+  },
+  "devDependencies": {
+    "@types/bun": "^1.3.11",
+    "@types/node": "^26.6.4"
+  },
+  "scripts": {
+    "test": "bun test",
+    "check": "tsc -p tsconfig.json"
   }
 }
