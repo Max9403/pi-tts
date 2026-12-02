@@ -145,7 +145,12 @@ All keys optional; project settings override global. Values may use
    ("Code block in Python"), never raw code. Inline code is read as-is.
    Messages that contain file edits also get a summary:
    "I made changes to a.ts, b.ts."
-3. **Sequential queue** — the next message waits for the previous playback to
+3. **Natural references** — `docs/plan.md:763` is spoken "docs plan.md line
+   763", not "slash … colon seven sixty three". Also rewritten: `#L12-L14`
+   anchors, `file.ts:10-25` ranges, `~/notes/todo.md` ("home notes todo.md"),
+   URL schemes ("https://"), and `->` arrows. Times (`10:30`), `and/or`,
+   `TLS/SSL`, and dates are left alone.
+4. **Sequential queue** — the next message waits for the previous playback to
    end, so nothing is cut off. `/tts stop` cancels the queue, aborts an
    in-flight synthesis request, and kills playback.
 4. **Slow-tool cue** — with `auto.slowToolMs` set, a long-running tool speaks

@@ -75,6 +75,49 @@ describe("cleanTextForSpeech", () => {
     expect(out).toContain("print(1)");
     expect(out).not.toContain("```");
   });
+
+  test("file:line references speak naturally", () => {
+    expect(
+      cleanTextForSpeech("see `docs/plan.md:763` for details", {
+        stripMarkdown: true,
+        removeCode: true,
+      }),
+    ).toBe("see docs plan.md line 763 for details");
+  });
+
+  test("line ranges and #L anchors speak as lines", () => {
+    const opts = { stripMarkdown: true, removeCode: true } as const;
+    expect(cleanTextForSpeech("src/app.ts:10-25 needs work", opts)).toContain(
+      "src app.ts lines 10 to 25",
+    );
+    expect(cleanTextForSpeech("[app.ts#L12-L14](https://x.dev)", opts)).toContain(
+      "app.ts lines 12 to 14",
+    );
+  });
+
+  test("colons that are not file references stay", () => {
+    const opts = { stripMarkdown: true, removeCode: true } as const;
+    expect(cleanTextForSpeech("run it at 10:30 sharp", opts)).toContain(
+      "10:30",
+    );
+    expect(cleanTextForSpeech("error SHA:1234 happened", opts)).toContain(
+      "SHA:1234",
+    );
+  });
+
+  test("word slashes and dates keep their shape", () => {
+    const opts = { stripMarkdown: true, removeCode: true } as const;
+    const out = cleanTextForSpeech("use and/or via TLS/SSL on HTTP/2 by 12/01/2026", opts);
+    expect(out).toBe("use and/or via TLS/SSL on HTTP/2 by 12/01/2026");
+  });
+
+  test("urls and home paths speak plainly", () => {
+    const opts = { stripMarkdown: true, removeCode: true } as const;
+    expect(cleanTextForSpeech("read ~/notes/todo.md now", opts)).toBe(
+      "read home notes todo.md now",
+    );
+    expect(cleanTextForSpeech("bare a / b math", opts)).toBe("bare a / b math");
+  });
 });
 
 describe("extractSpeakableProgress", () => {
