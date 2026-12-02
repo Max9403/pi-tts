@@ -149,10 +149,11 @@ All keys optional; project settings override global. Values may use
    plan.md line 763", not "slash … colon seven sixty three". Also rewritten:
    `#L12-L14` anchors, `file.ts:10-25` ranges, `~/notes/todo.md` ("home
    notes todo.md"), URL schemes ("https://"), `->` arrows, `~27s` ("about 27
-   seconds"), `~ 3 min`, `48px`/`500ms`/`60mb`/`1.5h` units, `5~10` ranges
-   ("5 to 10"), and alternative lists — `on/off` → "on or off", `TLS/SSL` →
-   "TLS or SSL", `s/sec/min(s)/…` → "seconds, seconds, minutes…". Times
-   (`10:30`), real paths (`src/app.ts`), dates, versions (`HTTP/2`),
+   seconds"), `~ 3 min`, `48px`/`500ms`/`60mb`/`1.5h`/`43ch` units, `5~10`
+   ranges ("5 to 10"), and alternative lists — `on/off` → "on or off",
+   `TLS/SSL` → "TLS or SSL", `669/750/755` → "669, 750 or 755",
+   `33/42/43ch` → "33, 42 or 43 characters". Times (`10:30`), real paths
+   (`src/app.ts`), dates (`12/01/2026`, `2026-01-12`), versions (`HTTP/2`),
    decades (`1990s`), and identifiers (`a1b2c3d`) are left alone.
 4. **Tables** — markdown tables are never read left-to-right; each row
    becomes "column: value" pairs: "Table with 2 rows and 2 columns.

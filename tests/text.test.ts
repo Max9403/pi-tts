@@ -191,6 +191,25 @@ describe("slash list speaking", () => {
       "due 12/01/2026 on HTTP/2",
     );
   });
+
+  test("numeric alternative lists read as enumerations", () => {
+    expect(speak("at 669/750/755 a docked 340px panel")).toBe(
+      "at 669, 750 or 755 a docked 340 pixels panel",
+    );
+    expect(speak("leaves 33/42/43ch narrow")).toBe(
+      "leaves 33, 42 or 43 characters narrow",
+    );
+    expect(speak("width 480/768/1024px")).toBe(
+      "width 480, 768 or 1024 pixels",
+    );
+    expect(speak("compare 1.5/2/2.5 ratios")).toBe(
+      "compare 1.5, 2 or 2.5 ratios",
+    );
+    // ISO date with dashes and hyphen-suffixed parts stay untouched.
+    expect(speak("due 2026-01-12, sizes 1/2/4-inch")).toBe(
+      "due 2026-01-12, sizes 1/2/4-inch",
+    );
+  });
 });
 
 describe("table speaking", () => {

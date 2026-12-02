@@ -131,6 +131,7 @@ const UNITS: Record<string, string> = {
   gb: "gigabytes",
   tb: "terabytes",
   px: "pixels",
+  ch: "characters",
 };
 const UNIT_ALT = Object.keys(UNITS).join("|");
 
@@ -161,15 +162,17 @@ function speakQuantities(text: string): string {
 }
 
 // Slash-separated lists of alternatives ("s/sec/min(s)/h/...", "on/off",
-// "TLS/SSL") are enumerations, not paths: read as "a, b or c" instead of
-// the engine barking "slash" between every item. Only tokens whose every
-// part is short and known (units, boolean/conjunction words) qualify, so
-// real paths like src/app.ts or docs/plan.md keep the spacing rules below.
+// "TLS/SSL", "669/750/755") are enumerations, not paths: read as "a, b or
+// c" instead of the engine barking "slash" between every item. Only tokens
+// whose every part is a known short word (units, boolean/conjunction words)
+// or a bare number qualify, so real paths like src/app.ts keep the spacing
+// rules below.
 const ALT_WORDS = new Set([
   ...Object.keys(UNITS),
   "on", "off", "yes", "no", "true", "false", "and", "or",
   "tls", "ssl", "cpu", "gpu", "ui", "ux", "c", "cpp", "c++",
 ]);
+const NUM_PART = /^\d+(?:\.\d+)?$/;
 
 function speakSlashLists(text: string): string {
   return text.replace(
@@ -179,19 +182,38 @@ function speakSlashLists(text: string): string {
       const trail = token.slice(bare.length);
       const parts = bare.split("/");
       if (parts.length < 2) return token;
+      // "min(s)": optional-plural marker, speak the singular.
+      const bases = parts.map((p) =>
+        p.endsWith("(s)") ? p.slice(0, -3) : p,
+      );
+      const numeric = bases.every((p) => NUM_PART.test(p));
       const words: string[] = [];
-      for (const part of parts) {
-        // "min(s)": optional-plural marker, speak the singular.
-        const base = part.endsWith("(s)") ? part.slice(0, -3) : part;
+      if (numeric) {
+        // Dates stay: any year-shaped part (1800-2199) with short neighbors
+        // ("12/01/2026", "2026-01-12") reads as a date, not an enumeration.
+        const yearIdx = bases.findIndex((p) =>
+          /^(?:1[89]|2[01])\d{2}$/.test(p),
+        );
         if (
-          !/^[A-Za-z][A-Za-z0-9+#-]{0,4}$/.test(base) ||
-          !ALT_WORDS.has(base.toLowerCase())
+          bases.length === 3 &&
+          yearIdx !== -1 &&
+          bases.every((p, i) => i === yearIdx || p.length <= 2)
         )
           return token;
-        words.push(UNITS[base.toLowerCase()] ?? base);
+        words.push(...bases);
+      } else {
+        for (const base of bases) {
+          if (
+            !/^[A-Za-z][A-Za-z0-9+#-]{0,4}$/.test(base) ||
+            !ALT_WORDS.has(base.toLowerCase())
+          )
+            return token;
+          words.push(UNITS[base.toLowerCase()] ?? base);
+        }
       }
       // "and/or" style: parts that are themselves conjunctions.
-      if (parts.some((p) => /^(and|or)$/i.test(p))) return words.join(" ") + trail;
+      if (parts.some((p) => /^(and|or)$/i.test(p)))
+        return words.join(" ") + trail;
       if (words.length === 2) return `${words[0]} or ${words[1]}${trail}`;
       return `${words.slice(0, -1).join(", ")} or ${words.at(-1)}${trail}`;
     },
