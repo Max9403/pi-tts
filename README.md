@@ -145,11 +145,13 @@ All keys optional; project settings override global. Values may use
    ("Code block in Python"), never raw code. Inline code is read as-is.
    Messages that contain file edits also get a summary:
    "I made changes to a.ts, b.ts."
-3. **Natural references** — `docs/plan.md:763` is spoken "docs plan.md line
-   763", not "slash … colon seven sixty three". Also rewritten: `#L12-L14`
-   anchors, `file.ts:10-25` ranges, `~/notes/todo.md` ("home notes todo.md"),
-   URL schemes ("https://"), and `->` arrows. Times (`10:30`), `and/or`,
-   `TLS/SSL`, and dates are left alone.
+3. **Natural references & quantities** — `docs/plan.md:763` is spoken "docs
+   plan.md line 763", not "slash … colon seven sixty three". Also rewritten:
+   `#L12-L14` anchors, `file.ts:10-25` ranges, `~/notes/todo.md` ("home
+   notes todo.md"), URL schemes ("https://"), `->` arrows, `~27s` ("about 27
+   seconds"), `~ 3 min`, `48px`/`500ms`/`60mb`/`1.5h` units, and `5~10`
+   ranges ("5 to 10"). Times (`10:30`), `and/or`, `TLS/SSL`, dates, decades
+   (`1990s`), and identifiers (`a1b2c3d`) are left alone.
 4. **Tables** — markdown tables are never read left-to-right; each row
    becomes "column: value" pairs: "Table with 2 rows and 2 columns.
    Row 1: provider: piper. quality: high." While streaming, a table is held

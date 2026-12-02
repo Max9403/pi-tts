@@ -120,6 +120,44 @@ describe("cleanTextForSpeech", () => {
   });
 });
 
+describe("quantity speaking", () => {
+  const opts = { stripMarkdown: true, removeCode: true } as const;
+  const speak = (t: string) =>
+    cleanTextForSpeech(t, opts).replace(/\s+/g, " ").trim();
+
+  test("tilde approximation becomes about", () => {
+    expect(speak("took ~27s")).toBe("took about 27 seconds");
+    expect(speak("wait ~ 3 min for it")).toBe("wait about 3 minutes for it");
+    expect(speak("~40% faster")).toBe("about 40% faster");
+  });
+
+  test("units spelled out after digits", () => {
+    expect(speak("48px wide, 500ms lag, 60mb")).toBe(
+      "48 pixels wide, 500 milliseconds lag, 60 megabytes",
+    );
+    expect(speak("timeout 1s")).toBe("timeout 1 second");
+    expect(speak("runs 1.5h long")).toBe("runs 1.5 hours long");
+  });
+
+  test("numeric tilde ranges become to", () => {
+    expect(speak("use 5~10 minutes")).toBe("use 5 to 10 minutes");
+  });
+
+  test("decades and prose tildes stay", () => {
+    expect(speak("the 1990s were great")).toBe("the 1990s were great");
+    expect(speak("use ~~strike~~ and a~b range")).toBe(
+      "use strike and a~b range",
+    );
+    expect(speak("read ~/notes/todo.md")).toBe("read home notes todo.md");
+  });
+
+  test("identifiers and times untouched", () => {
+    expect(speak("run it at 10:30, commit a1b2c3d")).toBe(
+      "run it at 10:30, commit a1b2c3d",
+    );
+  });
+});
+
 describe("table speaking", () => {
   const opts = { stripMarkdown: true, removeCode: true } as const;
   // Rows land on their own lines (piper pauses per line); flatten to compare.

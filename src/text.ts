@@ -115,9 +115,53 @@ function looksLikeFileRef(before: string): boolean {
   return /[./#]/.test(token) && /[A-Za-z]/.test(token);
 }
 
+// Unit abbreviations spelled out for speech ("27s" -> "27 seconds").
+const UNITS: Record<string, string> = {
+  ms: "milliseconds",
+  s: "seconds",
+  sec: "seconds",
+  secs: "seconds",
+  min: "minutes",
+  mins: "minutes",
+  h: "hours",
+  hr: "hours",
+  hrs: "hours",
+  kb: "kilobytes",
+  mb: "megabytes",
+  gb: "gigabytes",
+  tb: "terabytes",
+  px: "pixels",
+};
+const UNIT_ALT = Object.keys(UNITS).join("|");
+
+function speakQuantities(text: string): string {
+  let out = text;
+  // "~27s" / "~ 40%": tilde as approximation reads as "about".
+  out = out.replace(/(?<=^|[\s([{])~+\s*(?=[\d.])/g, "about ");
+  // Numeric ranges "1~2" / "10~20" read as "to".
+  out = out.replace(/(?<=[\d.])~+(?=[\d.])/g, " to ");
+  // Digit-suffixed units: "48px" -> "48 pixels", "1.5h" -> "1.5 hours"
+  // ("1h" stays singular). Anchored to a digit start so identifiers keep
+  // their spelling.
+  out = out.replace(
+    new RegExp(`(?<![\\w.~])\\b(\\d+(?:\\.\\d+)?)\\s?(${UNIT_ALT})\\b`, "g"),
+    (m: string, num: string, unit: string) => {
+      // "1990s" is far more likely the decade than 1990 seconds; leave
+      // year-looking numbers with a bare "s" for TTS to read as-is.
+      if (unit === "s" && /^(?:1[89]\d{2}|20\d{2})$/.test(num)) return m;
+      const name = UNITS[unit.toLowerCase()];
+      const singular = /^(?:1|1\.0+)$/.test(num);
+      const word =
+        singular && name.endsWith("s") ? name.replace(/s$/, "") : name;
+      return `${num} ${word}`;
+    },
+  );
+  return out;
+}
+
 function speakReferencePatterns(text: string): string {
   let out = text;
-  // GitHub anchors: file.ts#L12 / #L12-L14 -> "line 12" / "lines 12 to 14".
+  out = speakQuantities(out);
   out = out.replace(
     /(?<=\S)#L(\d{1,6})(?:-L?(\d{1,6}))?/g,
     (_m, a: string, b?: string) =>
@@ -187,8 +231,9 @@ export function cleanTextForSpeech(
       .replace(/^#{1,6}\s+/gm, "") // headings
       // Emphasis markers only outside words, so PI_TTS_PROVIDER, snake_case,
       // and tilde ranges survive; **bold**, _italic_, ~~strike~~ are stripped.
-      // Tilde runs directly before "/" stay: ~/path is a home dir, not markup.
-      .replace(/(?<![\w~])[*_~]+(?!\/)|[*_~]+(?![\w~/])/g, "")
+      // Tilde runs before "/" (~/path) or before a digit, with or without a
+      // space ("~27" / "~ 3" = about): those stay, speakQuantities words them.
+      .replace(/(?<![\w~])[*_~]+(?!\/|\s*\d)|[*_~]+(?![\w~/]|\s*\d)/g, "")
       .replace(/\n{3,}/g, "\n\n")
       .replace(/[ \t]+\n/g, "\n")
       .trim();
