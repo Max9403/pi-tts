@@ -143,8 +143,9 @@ function speakQuantities(text: string): string {
   // Digit-suffixed units: "48px" -> "48 pixels", "1.5h" -> "1.5 hours"
   // ("1h" stays singular). Anchored to a digit start so identifiers keep
   // their spelling.
+  // Units with a plural marker ("min(s)") count as plural.
   out = out.replace(
-    new RegExp(`(?<![\\w.~])\\b(\\d+(?:\\.\\d+)?)\\s?(${UNIT_ALT})\\b`, "g"),
+    new RegExp(`(?<![\\w.~])\\b(\\d+(?:\\.\\d+)?)\\s?(${UNIT_ALT})\\b(?:\\(s\\)|s\\b|es\\b)?`, "g"),
     (m: string, num: string, unit: string) => {
       // "1990s" is far more likely the decade than 1990 seconds; leave
       // year-looking numbers with a bare "s" for TTS to read as-is.
@@ -159,9 +160,48 @@ function speakQuantities(text: string): string {
   return out;
 }
 
+// Slash-separated lists of alternatives ("s/sec/min(s)/h/...", "on/off",
+// "TLS/SSL") are enumerations, not paths: read as "a, b or c" instead of
+// the engine barking "slash" between every item. Only tokens whose every
+// part is short and known (units, boolean/conjunction words) qualify, so
+// real paths like src/app.ts or docs/plan.md keep the spacing rules below.
+const ALT_WORDS = new Set([
+  ...Object.keys(UNITS),
+  "on", "off", "yes", "no", "true", "false", "and", "or",
+  "tls", "ssl", "cpu", "gpu", "ui", "ux", "c", "cpp", "c++",
+]);
+
+function speakSlashLists(text: string): string {
+  return text.replace(
+    /(?<=^|[\s([{])[^\s<>"'`[\],;|]*(?:\/[^\s<>"'`[\],;|]*)+/g,
+    (token) => {
+      const bare = token.replace(/[.,;:!?]+$/, "");
+      const trail = token.slice(bare.length);
+      const parts = bare.split("/");
+      if (parts.length < 2) return token;
+      const words: string[] = [];
+      for (const part of parts) {
+        // "min(s)": optional-plural marker, speak the singular.
+        const base = part.endsWith("(s)") ? part.slice(0, -3) : part;
+        if (
+          !/^[A-Za-z][A-Za-z0-9+#-]{0,4}$/.test(base) ||
+          !ALT_WORDS.has(base.toLowerCase())
+        )
+          return token;
+        words.push(UNITS[base.toLowerCase()] ?? base);
+      }
+      // "and/or" style: parts that are themselves conjunctions.
+      if (parts.some((p) => /^(and|or)$/i.test(p))) return words.join(" ") + trail;
+      if (words.length === 2) return `${words[0]} or ${words[1]}${trail}`;
+      return `${words.slice(0, -1).join(", ")} or ${words.at(-1)}${trail}`;
+    },
+  );
+}
+
 function speakReferencePatterns(text: string): string {
   let out = text;
   out = speakQuantities(out);
+  out = speakSlashLists(out);
   out = out.replace(
     /(?<=\S)#L(\d{1,6})(?:-L?(\d{1,6}))?/g,
     (_m, a: string, b?: string) =>

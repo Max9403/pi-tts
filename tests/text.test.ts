@@ -105,10 +105,13 @@ describe("cleanTextForSpeech", () => {
     );
   });
 
-  test("word slashes and dates keep their shape", () => {
+  test("conjunctions expand; dates and versions keep their shape", () => {
     const opts = { stripMarkdown: true, removeCode: true } as const;
-    const out = cleanTextForSpeech("use and/or via TLS/SSL on HTTP/2 by 12/01/2026", opts);
-    expect(out).toBe("use and/or via TLS/SSL on HTTP/2 by 12/01/2026");
+    const out = cleanTextForSpeech(
+      "use and/or via TLS/SSL on HTTP/2 by 12/01/2026",
+      opts,
+    );
+    expect(out).toBe("use and or via TLS or SSL on HTTP/2 by 12/01/2026");
   });
 
   test("urls and home paths speak plainly", () => {
@@ -154,6 +157,38 @@ describe("quantity speaking", () => {
   test("identifiers and times untouched", () => {
     expect(speak("run it at 10:30, commit a1b2c3d")).toBe(
       "run it at 10:30, commit a1b2c3d",
+    );
+  });
+});
+
+describe("slash list speaking", () => {
+  const opts = { stripMarkdown: true, removeCode: true } as const;
+  const speak = (t: string) =>
+    cleanTextForSpeech(t, opts).replace(/\s+/g, " ").trim();
+
+  test("unit alternative lists read as enumerations", () => {
+    expect(speak("units: ms/s/px")).toBe(
+      "units: milliseconds, seconds or pixels",
+    );
+    expect(speak("wait 1~2 min(s)")).toBe("wait 1 to 2 minutes");
+  });
+
+  test("boolean and conjunction pairs read naturally", () => {
+    expect(speak("toggle on/off")).toBe("toggle on or off");
+    expect(speak("use TLS/SSL")).toBe("use TLS or SSL");
+    expect(speak("and/or then true/false")).toBe(
+      "and or then true or false",
+    );
+  });
+
+  test("real paths and urls keep the spacing rules", () => {
+    expect(speak("edit src/app.ts today")).toBe("edit src app.ts today");
+    expect(speak("see docs/plan.md now")).toBe("see docs plan.md now");
+    expect(speak("visit https://example.com/x now")).toBe(
+      "visit example.com x now",
+    );
+    expect(speak("due 12/01/2026 on HTTP/2")).toBe(
+      "due 12/01/2026 on HTTP/2",
     );
   });
 });
