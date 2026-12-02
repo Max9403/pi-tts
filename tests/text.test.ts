@@ -120,6 +120,90 @@ describe("cleanTextForSpeech", () => {
   });
 });
 
+describe("table speaking", () => {
+  const opts = { stripMarkdown: true, removeCode: true } as const;
+  // Rows land on their own lines (piper pauses per line); flatten to compare.
+  const speak = (t: string) =>
+    cleanTextForSpeech(t, opts).replace(/\s+/g, " ").trim();
+
+  test("tables become counted rows of column:value pairs", () => {
+    expect(
+      speak(
+        "| provider | quality |\n| --- | --- |\n| piper | high |\n| openai | medium |",
+      ),
+    ).toBe(
+      "Table with 2 rows and 2 columns. " +
+        "Row 1: provider: piper. quality: high. " +
+        "Row 2: provider: openai. quality: medium.",
+    );
+  });
+
+  test("single row uses singular count; alignment colons accepted", () => {
+    expect(speak("| a | b |\n|:--|--:|\n| x | y |")).toBe(
+      "Table with 1 row and 2 columns. Row 1: a: x. b: y.",
+    );
+  });
+
+  test("empty cells are skipped", () => {
+    const out = speak(
+      "| cmd | note |\n| --- | --- |\n| pi install | done |\n| | skipped |",
+    );
+    expect(out).toContain("Row 1: cmd: pi install. note: done.");
+    expect(out).toContain("Row 2: note: skipped.");
+  });
+
+  test("table cells get natural reference speech", () => {
+    expect(
+      speak("| file | where |\n| --- | --- |\n| code | docs/plan.md:763 |"),
+    ).toContain("where: docs plan.md line 763.");
+  });
+
+  test("no pipes or separator rows survive", () => {
+    const out = speak(
+      "| provider | quality |\n| --- | --- |\n| piper | high |",
+    );
+    expect(out).not.toContain("|");
+    expect(out).not.toContain("---");
+  });
+
+  test("pipe lines inside code fences stay raw code, not tables", () => {
+    const out = cleanTextForSpeech("```sh\na | b\n|---|---|\nc | d\n```", {
+      stripMarkdown: false,
+      removeCode: false,
+    });
+    expect(out).toContain("a | b");
+  });
+
+  test("a complete table streams out whole, not row-by-row", () => {
+    const full =
+      "Start here.\n| a | b |\n| --- | --- |\n| 1 | 2 |\nDone there.";
+    const regions: string[] = [];
+    let consumed = 0;
+    for (const partial of [
+      "Start here.",
+      "Start here.\n| a | b |",
+      "Start here.\n| a | b |\n| --- | --- |\n| 1 | 2 |",
+      full,
+    ]) {
+      const p = extractSpeakableProgress(partial, consumed);
+      consumed = p.consumed;
+      if (p.region) regions.push(p.region);
+    }
+    // Only "Start here." may speak before the table terminates; the table
+    // itself arrives in one piece, converted.
+    expect(regions).toEqual(["Start here.", full.slice("Start here.".length)]);
+    const spoken = regions
+      .map((r) => speak(r))
+      .join(" ")
+      .replace(/\s+/g, " ");
+    expect(spoken).toContain(
+      "Table with 1 row and 2 columns. Row 1: a: 1. b: 2.",
+    );
+    expect(spoken).not.toContain("|");
+    expect(spoken).toContain("Done there.");
+  });
+});
+
 describe("extractSpeakableProgress", () => {
   test("splits only at completed sentences", () => {
     const p = extractSpeakableProgress("Hello there. This is fine. Half a", 0);

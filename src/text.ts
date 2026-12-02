@@ -36,6 +36,71 @@ function codeBlockLabel(block: string): string {
   return "Code block";
 }
 
+// Markdown tables -> spoken rows. Reading a table left-to-right loses its
+// shape, so each row becomes "Column: value" pairs under a row count.
+// "| param | type |\n|---|---|\n| id | string |" speaks as:
+// "Table with 1 row and 2 columns. Row 1: param: id. type: string."
+const TABLE_ROW = /^[ \t]*\|/;
+const TABLE_SEP = /^[ \t]*\|?(\s*:?-{2,}:?\s*\|)+(\s*:?-{2,}:?\s*)?\|?[ \t]*$/;
+
+function splitCells(line: string): string[] {
+  return line
+    .trim()
+    .replace(/^\|/, "")
+    .replace(/\|$/, "")
+    .split("|")
+    .map((c) => c.trim());
+}
+
+function speakTableRow(header: string[], cells: string[], n: number): string {
+  const label = (i: number) => header[i] || `column ${i + 1}`;
+  const pairs: string[] = [];
+  for (let i = 0; i < Math.max(header.length, cells.length); i++) {
+    const value = (cells[i] ?? "").trim();
+    if (!value) continue;
+    pairs.push(`${label(i)}: ${value.replace(/[.,;:]+$/, "")}.`);
+  }
+  return `Row ${n}: ${pairs.join(" ")}`;
+}
+
+/** Rewrites every complete markdown table into spoken form. */
+function speakTables(text: string): string {
+  if (!text.includes("|")) return text;
+  const lines = text.split("\n");
+  const out: string[] = [];
+  let i = 0;
+  let inFence = false;
+  while (i < lines.length) {
+    // Pipe lines inside a code fence are not tables (relevant when the user
+    // kept raw code by disabling both stripping options).
+    if (lines[i].trimStart().startsWith("```")) inFence = !inFence;
+    if (
+      !inFence &&
+      TABLE_ROW.test(lines[i]) &&
+      i + 1 < lines.length &&
+      TABLE_SEP.test(lines[i + 1])
+    ) {
+      const header = splitCells(lines[i]);
+      const rows: string[][] = [];
+      let j = i + 2;
+      while (j < lines.length && TABLE_ROW.test(lines[j])) {
+        rows.push(splitCells(lines[j]));
+        j++;
+      }
+      const plural = rows.length === 1 ? "row" : "rows";
+      out.push(
+        `Table with ${rows.length} ${plural} and ${header.length} columns.`,
+      );
+      rows.forEach((cells, n) => out.push(speakTableRow(header, cells, n + 1)));
+      i = j;
+      continue;
+    }
+    out.push(lines[i]);
+    i++;
+  }
+  return out.join("\n");
+}
+
 // TTS engines pronounce path/line-reference punctuation by name
 // ("docs slash plan dot m d colon seven sixty three"). Rewrite reference-ish
 // patterns into natural spoken form first. Code fences are already signposts
@@ -132,6 +197,9 @@ export function cleanTextForSpeech(
     // Markdown left untouched (stripMarkdown off): still signpost code blocks.
     out = out.replace(/```[\s\S]*?```/g, (m) => " " + codeBlockLabel(m) + " ");
   }
+  // Tables first: their cells then get the same natural-reference treatment
+  // as prose (a "path" column full of `file.ts:12` values speaks cleanly).
+  out = speakTables(out);
   // References like `docs/plan.md:763` or src/app.ts#L12 arrive via inline
   // code and prose alike; TTS reads them token-by-token without this.
   out = speakReferencePatterns(out);
@@ -152,10 +220,48 @@ export interface StreamProgress {
 }
 
 /**
+ * When a valid GFM table starts at `start`, returns the offset just past its
+ * last row and whether the table is complete (terminated by a non-table
+ * line), else null. Used to keep tables out of partial regions.
+ */
+function scanTable(
+  text: string,
+  start: number,
+): { end: number; complete: boolean } | null {
+  const lineEnd = (from: number): number => {
+    const e = text.indexOf("\n", from);
+    return e === -1 ? text.length : e;
+  };
+  const headerEnd = lineEnd(start);
+  const sepStart = headerEnd + 1;
+  if (sepStart >= text.length || !TABLE_ROW.test(text.slice(start, headerEnd)))
+    return null;
+  const sepEnd = lineEnd(sepStart);
+  if (!TABLE_SEP.test(text.slice(sepStart, sepEnd))) return null;
+  // Header + separator present: walk the data rows.
+  let lastRowEnd = sepEnd;
+  let cursor = sepEnd;
+  while (cursor < text.length) {
+    const nextStart = cursor + 1;
+    if (nextStart >= text.length)
+      return { end: lastRowEnd, complete: false };
+    const nextEnd = lineEnd(nextStart);
+    if (!TABLE_ROW.test(text.slice(nextStart, nextEnd)))
+      return { end: lastRowEnd, complete: true };
+    lastRowEnd = nextEnd;
+    cursor = nextEnd;
+    if (cursor === text.length)
+      return { end: lastRowEnd, complete: false };
+  }
+  return { end: lastRowEnd, complete: false };
+}
+
+/**
  * Split off whole sentences that are safe to speak while the message is
- * still streaming. Never consumes inside an unclosed code fence and only
- * cuts at real sentence boundaries, so mid-sentence and mid-fence content
- * waits; the caller must speak the remainder when the message ends.
+ * still streaming. Never consumes inside an unclosed code fence, never
+ * splits a table across regions, and only cuts at real sentence boundaries,
+ * so mid-sentence, mid-fence and mid-table content waits; the caller must
+ * speak the remainder when the message ends.
  */
 export function extractSpeakableProgress(
   text: string,
@@ -178,6 +284,19 @@ export function extractSpeakableProgress(
       continue;
     }
     if (inFence) continue;
+    // Tables must never stream out piecemeal: cells can end in "." (numbers,
+    // paths), which the sentence rules below would cut on. Skip a complete
+    // table whole (speakTables turns it into sentences at clean time); stop
+    // before an incomplete one so its rows wait until the table terminates.
+    if (lineStart && text[i] === "|") {
+      const table = scanTable(text, i);
+      if (table) {
+        if (!table.complete) break;
+        safe = Math.max(safe, table.end);
+        i = table.end;
+        continue;
+      }
+    }
     if (text[i] !== "." && text[i] !== "!" && text[i] !== "?") continue;
     // Collapse punctuation runs ("...", "?!") before judging.
     let end = i;

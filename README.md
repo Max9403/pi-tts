@@ -150,13 +150,17 @@ All keys optional; project settings override global. Values may use
    anchors, `file.ts:10-25` ranges, `~/notes/todo.md` ("home notes todo.md"),
    URL schemes ("https://"), and `->` arrows. Times (`10:30`), `and/or`,
    `TLS/SSL`, and dates are left alone.
-4. **Sequential queue** — the next message waits for the previous playback to
+4. **Tables** — markdown tables are never read left-to-right; each row
+   becomes "column: value" pairs: "Table with 2 rows and 2 columns.
+   Row 1: provider: piper. quality: high." While streaming, a table is held
+   back and spoken as one piece once it is complete.
+5. **Sequential queue** — the next message waits for the previous playback to
    end, so nothing is cut off. `/tts stop` cancels the queue, aborts an
    in-flight synthesis request, and kills playback.
-4. **Slow-tool cue** — with `auto.slowToolMs` set, a long-running tool speaks
+6. **Slow-tool cue** — with `auto.slowToolMs` set, a long-running tool speaks
    "Still working: Running command: npm test" so silence means *working*, not
    *hung*.
-5. **Playback** — non-blocking via the first available player (or
+7. **Playback** — non-blocking via the first available player (or
    `playerCommand`). Temp audio files are cleaned up automatically.
 
 ## Layout

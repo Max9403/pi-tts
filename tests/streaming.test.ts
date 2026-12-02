@@ -143,6 +143,33 @@ describe("sentence streaming", () => {
     expect(spoken).toContain("Beta.");
   });
 
+  test("a table streams out whole and speaks as rows", async () => {
+    rmSync(synthLog, { force: true });
+    rmSync(playLog, { force: true });
+    const ctx = mkCtx([]);
+    const head = "Intro.\n| name | value |";
+    const mid = head + "\n| --- | --- |\n| alpha | 1.5 |";
+    const full = mid + "\n| beta | 2 |\nOutro.";
+    await handlers.message_start({}, ctx);
+    await handlers.message_update(msg(head), ctx);
+    await handlers.message_update(msg(mid), ctx);
+    await handlers.message_update(msg(full), ctx);
+    await handlers.message_end(msg(full), ctx);
+    // "Intro." streams early; the whole table + "Outro." arrive together once
+    // the table terminates, so 2 utterances total.
+    expect(await waitForPlays(2)).toBe(true);
+    await new Promise((r) => setTimeout(r, 250));
+    expect(plays()).toBe(2);
+    const spoken = synthText();
+    expect(spoken).toContain("Intro.");
+    expect(spoken).toContain("Table with 2 rows and 2 columns.");
+    expect(spoken).toContain("Row 1: name: alpha. value: 1.5.");
+    expect(spoken).toContain("Row 2: name: beta. value: 2.");
+    expect(spoken).toContain("Outro.");
+    expect(spoken).not.toContain("|");
+    expect(spoken).not.toContain("---");
+  });
+
   test("/tts stop answers whether anything was active", async () => {
     const notes: string[] = [];
     const ctx = mkCtx(notes);
